@@ -19,12 +19,15 @@ import com.example.ticketsmodule.domain.ticket.model.Ticket;
 import com.example.ticketsmodule.domain.ticket.model.TicketStatusEnum;
 import com.example.ticketsmodule.domain.ticket.repository.TicketsRepositoryPort;
 import com.example.ticketsmodule.domain.user.model.User;
+import com.example.ticketsmodule.impl.event.order.OrderEvent;
+import com.example.ticketsmodule.impl.event.order.conversion.OrderEventMapper;
 import com.example.ticketsmodule.impl.order.conversion.OrderMapper;
 import com.example.ticketsmodule.impl.users.service.UsersService;
 import jakarta.validation.constraints.NotNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -47,6 +50,10 @@ public class OrdersService {
     private final TicketsRepositoryPort ticketsRepositoryPort;
     private final UsersService usersService;
     private final OrderMapper orderMapper;
+    private final OrderEventMapper orderEventMapper;
+
+    private final KafkaTemplate<String, OrderEvent> orderKafkaTemplate;
+    private static final String ORDER_TOPIC = "order-events-topic";
 
     private static final String USER_TICKETS_CACHE = "userTickets";
 
@@ -78,7 +85,9 @@ public class OrdersService {
         order.setReservedUntil(now.plusMinutes(1));
         order.setUpdatedAt(now);
 
-        return orderMapper.toResponse(ordersRepositoryPort.save(order));
+        final Order savedOrder = ordersRepositoryPort.save(order);
+        sendOrderEvent(savedOrder);
+        return orderMapper.toResponse(savedOrder);
     }
 
     @Transactional
@@ -108,7 +117,9 @@ public class OrdersService {
         order.setUpdatedAt(now);
         order.setPaidAt(now);
 
-        return orderMapper.toResponse(ordersRepositoryPort.save(order));
+        final Order savedOrder = ordersRepositoryPort.save(order);
+        sendOrderEvent(savedOrder);
+        return orderMapper.toResponse(savedOrder);
     }
 
     @Transactional
@@ -133,7 +144,9 @@ public class OrdersService {
         order.setUpdatedAt(now);
         order.setCanceledAt(now);
 
-        return orderMapper.toResponse(ordersRepositoryPort.save(order));
+        final Order savedOrder = ordersRepositoryPort.save(order);
+        sendOrderEvent(savedOrder);
+        return orderMapper.toResponse(savedOrder);
     }
 
     @Transactional
@@ -164,7 +177,9 @@ public class OrdersService {
         order.setUpdatedAt(now);
         order.setRefundedAt(now);
 
-        return orderMapper.toResponse(ordersRepositoryPort.save(order));
+        final Order savedOrder = ordersRepositoryPort.save(order);
+        sendOrderEvent(savedOrder);
+        return orderMapper.toResponse(savedOrder);
     }
 
     @Transactional(readOnly = true)
@@ -210,7 +225,8 @@ public class OrdersService {
             ticket.setPurchasedAt(null);
             ticket.setUpdatedAt(OffsetDateTime.now());
             ticketsRepositoryPort.save(ticket);
-            ordersRepositoryPort.save(order);
+            final Order savedOrder = ordersRepositoryPort.save(order);
+            sendOrderEvent(savedOrder);
         }
         if (!expired.isEmpty()) {
             log.info("Timed out {} expired orders", expired.size());
@@ -242,5 +258,16 @@ public class OrdersService {
                 .refundedDateFrom(req.getRefundedDateFrom() != null ? req.getRefundedDateFrom().atStartOfDay().atOffset(java.time.ZoneOffset.UTC) : null)
                 .refundedDateTo(req.getRefundedDateTo() != null ? req.getRefundedDateTo().atTime(java.time.LocalTime.MAX).atOffset(java.time.ZoneOffset.UTC) : null)
                 .build();
+    }
+
+    private void sendOrderEvent(Order order) {
+        orderKafkaTemplate.send(ORDER_TOPIC, order.getId().toString(), orderEventMapper.toEvent(order))
+                .whenComplete((result, ex) -> {
+                    if (ex == null) {
+                        log.info("Событие заказа {} (статус: {}) отправлено в Kafka", order.getId(), order.getStatus());
+                    } else {
+                        log.error("Ошибка отправки события заказа {}", order.getId(), ex);
+                    }
+                });
     }
 }
