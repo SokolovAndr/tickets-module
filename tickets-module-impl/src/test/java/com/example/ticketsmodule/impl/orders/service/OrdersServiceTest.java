@@ -19,6 +19,8 @@ import com.example.ticketsmodule.domain.ticket.model.Ticket;
 import com.example.ticketsmodule.domain.ticket.model.TicketStatusEnum;
 import com.example.ticketsmodule.domain.ticket.repository.TicketsRepositoryPort;
 import com.example.ticketsmodule.domain.user.model.User;
+import com.example.ticketsmodule.impl.event.order.OrderEvent;
+import com.example.ticketsmodule.impl.event.order.conversion.OrderEventMapper;
 import com.example.ticketsmodule.impl.order.conversion.OrderMapper;
 import com.example.ticketsmodule.impl.order.service.OrdersService;
 import com.example.ticketsmodule.impl.users.service.UsersService;
@@ -30,15 +32,19 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.support.SendResult;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
@@ -51,6 +57,13 @@ class OrdersServiceTest {
     @Mock private TicketsRepositoryPort ticketsRepositoryPort;
     @Mock private UsersService usersService;
     @Mock private OrderMapper orderMapper;
+    @Mock private OrderEventMapper orderEventMapper;
+    @Mock private KafkaTemplate<String, OrderEvent> orderKafkaTemplate;
+
+    private static final String ORDER_TOPIC = "order-events-topic";
+
+    private OrderEvent expectedOrderEvent;
+    private CompletableFuture<SendResult<String, OrderEvent>> future;
 
     @InjectMocks
     private OrdersService ordersService;
@@ -96,6 +109,12 @@ class OrdersServiceTest {
                 .updatedAt(OffsetDateTime.now())
                 .build();
         expectedResponse = new CreateOrderResponse();
+
+        expectedOrderEvent = new OrderEvent();
+        expectedOrderEvent.setId(orderId);
+
+        future = CompletableFuture.completedFuture(null);
+
     }
 
     // ---------- create ----------
@@ -110,11 +129,16 @@ class OrdersServiceTest {
             CreateOrderRequest request = new CreateOrderRequest();
             request.setTicketId(ticketId);
 
+            Order savedOrderWithId = Order.builder().id(orderId).build();
+
             when(usersService.findOneById(userId)).thenReturn(user);
             when(ticketsRepositoryPort.findById(ticketId)).thenReturn(Optional.of(ticket));
             when(ticketsRepositoryPort.save(any(Ticket.class))).thenAnswer(inv -> inv.getArgument(0));
-            when(ordersRepositoryPort.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
+            when(ordersRepositoryPort.save(any(Order.class))).thenReturn(savedOrderWithId);
             when(orderMapper.toResponse(any(Order.class))).thenReturn(expectedResponse);
+            when(orderEventMapper.toEvent(any(Order.class))).thenReturn(expectedOrderEvent);
+            when(orderKafkaTemplate.send(eq(ORDER_TOPIC), anyString(), eq(expectedOrderEvent)))
+                    .thenReturn(future);
 
             CreateOrderResponse result = ordersService.create(request, userId);
 
@@ -122,6 +146,9 @@ class OrdersServiceTest {
             assertThat(ticket.getTicketStatus()).isEqualTo(TicketStatusEnum.RESERVED);
             verify(ticketsRepositoryPort).save(ticket);
             verify(ordersRepositoryPort).save(any(Order.class));
+
+            verify(orderEventMapper).toEvent(savedOrderWithId);
+            verify(orderKafkaTemplate).send(eq(ORDER_TOPIC), eq(orderId.toString()), eq(expectedOrderEvent));
         }
 
         @Test
@@ -171,6 +198,9 @@ class OrdersServiceTest {
             when(ticketsRepositoryPort.save(any(Ticket.class))).thenAnswer(inv -> inv.getArgument(0));
             when(ordersRepositoryPort.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
             when(orderMapper.toResponse(any(Order.class))).thenReturn(expectedResponse);
+            when(orderEventMapper.toEvent(any(Order.class))).thenReturn(expectedOrderEvent);
+            when(orderKafkaTemplate.send(eq(ORDER_TOPIC), anyString(), eq(expectedOrderEvent)))
+                    .thenReturn(future);
 
             CreateOrderResponse result = ordersService.payOrder(orderId, userId);
 
@@ -180,6 +210,9 @@ class OrdersServiceTest {
             assertThat(ticket.getTicketStatus()).isEqualTo(TicketStatusEnum.PURCHASED);
             assertThat(ticket.getUser()).isEqualTo(user);
             assertThat(ticket.getPurchasedAt()).isNotNull();
+
+            verify(orderEventMapper).toEvent(order);
+            verify(orderKafkaTemplate).send(eq(ORDER_TOPIC), eq(orderId.toString()), eq(expectedOrderEvent));
         }
 
         @Test
@@ -231,6 +264,9 @@ class OrdersServiceTest {
             when(ticketsRepositoryPort.save(any(Ticket.class))).thenAnswer(inv -> inv.getArgument(0));
             when(ordersRepositoryPort.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
             when(orderMapper.toResponse(any(Order.class))).thenReturn(expectedResponse);
+            when(orderEventMapper.toEvent(any(Order.class))).thenReturn(expectedOrderEvent);
+            when(orderKafkaTemplate.send(eq(ORDER_TOPIC), anyString(), eq(expectedOrderEvent)))
+                    .thenReturn(future);
 
             CreateOrderResponse result = ordersService.cancelOrder(orderId, userId);
 
@@ -239,6 +275,8 @@ class OrdersServiceTest {
             assertThat(order.getCanceledAt()).isNotNull();
             assertThat(ticket.getTicketStatus()).isEqualTo(TicketStatusEnum.AVAILABLE);
             assertThat(ticket.getUser()).isNull();
+            verify(orderEventMapper).toEvent(order);
+            verify(orderKafkaTemplate).send(eq(ORDER_TOPIC), eq(orderId.toString()), eq(expectedOrderEvent));
         }
 
         @Test
@@ -281,6 +319,9 @@ class OrdersServiceTest {
             when(ticketsRepositoryPort.save(any(Ticket.class))).thenAnswer(inv -> inv.getArgument(0));
             when(ordersRepositoryPort.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
             when(orderMapper.toResponse(any(Order.class))).thenReturn(expectedResponse);
+            when(orderEventMapper.toEvent(any(Order.class))).thenReturn(expectedOrderEvent);
+            when(orderKafkaTemplate.send(eq(ORDER_TOPIC), anyString(), eq(expectedOrderEvent)))
+                    .thenReturn(future);
 
             CreateOrderResponse result = ordersService.refundOrder(orderId, userId);
 
@@ -289,6 +330,8 @@ class OrdersServiceTest {
             assertThat(order.getRefundedAt()).isNotNull();
             assertThat(ticket.getTicketStatus()).isEqualTo(TicketStatusEnum.AVAILABLE);
             assertThat(ticket.getUser()).isNull();
+            verify(orderEventMapper).toEvent(order);
+            verify(orderKafkaTemplate).send(eq(ORDER_TOPIC), eq(orderId.toString()), eq(expectedOrderEvent));
         }
 
         @Test
@@ -459,6 +502,9 @@ class OrdersServiceTest {
                     .thenReturn(List.of(expired));
             when(ticketsRepositoryPort.save(any(Ticket.class))).thenAnswer(inv -> inv.getArgument(0));
             when(ordersRepositoryPort.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
+            when(orderEventMapper.toEvent(any(Order.class))).thenReturn(expectedOrderEvent);
+            when(orderKafkaTemplate.send(eq(ORDER_TOPIC), anyString(), eq(expectedOrderEvent)))
+                    .thenReturn(future);
 
             ordersService.timeOutExpired();
 
@@ -468,6 +514,8 @@ class OrdersServiceTest {
             assertThat(ticket.getUser()).isNull();
             verify(ordersRepositoryPort).save(expired);
             verify(ticketsRepositoryPort).save(ticket);
+            verify(orderEventMapper).toEvent(expired);
+            verify(orderKafkaTemplate).send(eq(ORDER_TOPIC), eq(expired.getId().toString()), eq(expectedOrderEvent));
         }
 
         @Test
@@ -480,6 +528,32 @@ class OrdersServiceTest {
 
             verify(ordersRepositoryPort, never()).save(any());
             verify(ticketsRepositoryPort, never()).save(any());
+        }
+    }
+
+    @Nested
+    @DisplayName("Kafka integration")
+    class KafkaIntegrationTests {
+
+        @Test
+        @DisplayName("should log error but not throw exception when Kafka send fails")
+        void shouldNotThrowWhenKafkaFails() {
+            when(ordersRepositoryPort.findById(orderId)).thenReturn(Optional.of(order));
+            when(ticketsRepositoryPort.save(any(Ticket.class))).thenAnswer(inv -> inv.getArgument(0));
+            when(ordersRepositoryPort.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
+            when(orderMapper.toResponse(any(Order.class))).thenReturn(expectedResponse);
+
+            when(orderEventMapper.toEvent(any(Order.class))).thenReturn(expectedOrderEvent);
+
+            CompletableFuture<SendResult<String, OrderEvent>> failedFuture = new CompletableFuture<>();
+            failedFuture.completeExceptionally(new RuntimeException("Kafka is down"));
+            when(orderKafkaTemplate.send(anyString(), anyString(), any(OrderEvent.class)))
+                    .thenReturn(failedFuture);
+
+            assertThatCode(() -> ordersService.payOrder(orderId, userId))
+                    .doesNotThrowAnyException();
+
+            verify(ordersRepositoryPort).save(order);
         }
     }
 }

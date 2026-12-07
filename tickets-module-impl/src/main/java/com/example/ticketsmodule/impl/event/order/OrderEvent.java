@@ -1,4 +1,4 @@
-package com.example.ticketsmodule.impl.event;
+package com.example.ticketsmodule.impl.event.order;
 
 import lombok.Getter;
 import lombok.NoArgsConstructor;

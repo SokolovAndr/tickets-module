@@ -1,6 +1,6 @@
 package com.example.ticketsmodule.config;
 
-import com.example.ticketsmodule.impl.event.OrderEvent;
+import com.example.ticketsmodule.impl.event.order.OrderEvent;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.boot.autoconfigure.kafka.KafkaProperties;
 import org.springframework.context.annotation.Bean;

@@ -14,6 +14,8 @@ import com.example.ticketsmodule.domain.ticket.repository.TicketsRepositoryPort;
 import com.example.ticketsmodule.domain.user.model.User;
 import com.example.ticketsmodule.domain.user.model.UserRoleEnum;
 import com.example.ticketsmodule.domain.user.repository.UsersRepositoryPort;
+import com.example.ticketsmodule.impl.event.order.OrderEvent;
+import com.example.ticketsmodule.impl.event.order.conversion.OrderEventMapper;
 import com.example.ticketsmodule.support.AbstractIntegrationTest;
 import com.example.ticketsmodule.support.JwtTestHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -22,17 +24,24 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.http.MediaType;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.support.SendResult;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.hasSize;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -60,6 +69,12 @@ class OrdersControllerApiImplIT extends AbstractIntegrationTest {
     @Autowired private OrdersRepositoryPort ordersRepositoryPort;
     @Autowired private UsersRepositoryPort usersRepositoryPort;
 
+    @MockBean
+    private KafkaTemplate<String, OrderEvent> orderKafkaTemplate;
+
+    @MockBean
+    private OrderEventMapper orderEventMapper;
+
     private UUID routeId;
     private User testUser;
     private User otherUser;
@@ -73,6 +88,15 @@ class OrdersControllerApiImplIT extends AbstractIntegrationTest {
         routeId = createRouteInDb();
         testUser = createUserInDb("testuser");
         otherUser = createUserInDb("otheruser");
+
+        OrderEvent mockEvent = new OrderEvent();
+        when(orderEventMapper.toEvent(any())).thenReturn(mockEvent);
+
+        CompletableFuture<SendResult<String, OrderEvent>> future =
+                CompletableFuture.completedFuture(null);
+
+        when(orderKafkaTemplate.send(anyString(), anyString(), any(OrderEvent.class)))
+                .thenReturn(future);
     }
 
     // ---------- SECURITY ----------
@@ -142,6 +166,15 @@ class OrdersControllerApiImplIT extends AbstractIntegrationTest {
             var orders = ordersRepositoryPort.findByUserId(testUser.getId());
             assertThat(orders).hasSize(1);
             assertThat(orders.get(0).getStatus()).isEqualTo(OrderStatusEnum.WAITING);
+
+            Order savedOrder = orders.get(0);
+            assertThat(savedOrder.getStatus()).isEqualTo(OrderStatusEnum.WAITING);
+
+            verify(orderKafkaTemplate).send(
+                    eq("order-events-topic"),
+                    eq(savedOrder.getId().toString()),
+                    any(OrderEvent.class)
+            );
         }
 
         @Test
@@ -218,6 +251,12 @@ class OrdersControllerApiImplIT extends AbstractIntegrationTest {
             assertThat(updated.getUser()).isNotNull();
             assertThat(updated.getUser().getId()).isEqualTo(testUser.getId());
             assertThat(updated.getPurchasedAt()).isNotNull();
+
+            verify(orderKafkaTemplate).send(
+                    eq("order-events-topic"),
+                    eq(order.getId().toString()),
+                    any(OrderEvent.class)
+            );
         }
 
         @Test
@@ -301,6 +340,12 @@ class OrdersControllerApiImplIT extends AbstractIntegrationTest {
             assertThat(released.getTicketStatus()).isEqualTo(TicketStatusEnum.AVAILABLE);
             assertThat(released.getUser()).isNull();
             assertThat(released.getPurchasedAt()).isNull();
+
+            verify(orderKafkaTemplate).send(
+                    eq("order-events-topic"),
+                    eq(order.getId().toString()),
+                    any(OrderEvent.class)
+            );
         }
 
         @Test
@@ -367,6 +412,12 @@ class OrdersControllerApiImplIT extends AbstractIntegrationTest {
             Ticket released = ticketsRepositoryPort.findById(ticket.getId()).orElseThrow();
             assertThat(released.getTicketStatus()).isEqualTo(TicketStatusEnum.AVAILABLE);
             assertThat(released.getUser()).isNull();
+
+            verify(orderKafkaTemplate).send(
+                    eq("order-events-topic"),
+                    eq(order.getId().toString()),
+                    any(OrderEvent.class)
+            );
         }
 
         @Test

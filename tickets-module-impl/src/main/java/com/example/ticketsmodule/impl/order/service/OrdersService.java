@@ -19,7 +19,8 @@ import com.example.ticketsmodule.domain.ticket.model.Ticket;
 import com.example.ticketsmodule.domain.ticket.model.TicketStatusEnum;
 import com.example.ticketsmodule.domain.ticket.repository.TicketsRepositoryPort;
 import com.example.ticketsmodule.domain.user.model.User;
-import com.example.ticketsmodule.impl.event.OrderEvent;
+import com.example.ticketsmodule.impl.event.order.OrderEvent;
+import com.example.ticketsmodule.impl.event.order.conversion.OrderEventMapper;
 import com.example.ticketsmodule.impl.order.conversion.OrderMapper;
 import com.example.ticketsmodule.impl.users.service.UsersService;
 import jakarta.validation.constraints.NotNull;
@@ -49,6 +50,7 @@ public class OrdersService {
     private final TicketsRepositoryPort ticketsRepositoryPort;
     private final UsersService usersService;
     private final OrderMapper orderMapper;
+    private final OrderEventMapper orderEventMapper;
 
     private final KafkaTemplate<String, OrderEvent> orderKafkaTemplate;
     private static final String ORDER_TOPIC = "order-events-topic";
@@ -259,20 +261,7 @@ public class OrdersService {
     }
 
     private void sendOrderEvent(Order order) {
-        OrderEvent event = new OrderEvent();
-        event.setId(order.getId());
-        event.setCreatedAt(order.getCreatedAt());
-        event.setUpdatedAt(order.getUpdatedAt());
-        event.setTicketId(order.getTicket().getId());
-        event.setUserId(order.getUser().getId());
-        event.setStatus(order.getStatus().name());
-        event.setPrice(order.getPrice());
-        event.setReservedUntil(order.getReservedUntil());
-        event.setPaidAt(order.getPaidAt());
-        event.setCanceledAt(order.getCanceledAt());
-        event.setRefundedAt(order.getRefundedAt());
-
-        orderKafkaTemplate.send(ORDER_TOPIC, order.getId().toString(), event)
+        orderKafkaTemplate.send(ORDER_TOPIC, order.getId().toString(), orderEventMapper.toEvent(order))
                 .whenComplete((result, ex) -> {
                     if (ex == null) {
                         log.info("Событие заказа {} (статус: {}) отправлено в Kafka", order.getId(), order.getStatus());
